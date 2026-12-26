@@ -25,7 +25,7 @@ Requirements: Terraform 1.10 or newer, AWS provider 6.0 or newer.
 
    ```hcl
    module "deploy_role" {
-     source = "github.com/OWNER/terraform-aws-github-oidc-deploy//modules/deploy-role?ref=COMMIT_SHA"
+     source = "github.com/j-guillot/terraform-aws-github-oidc-deploy//modules/deploy-role?ref=COMMIT_SHA"
 
      role_name         = "example-app-deploy"
      github_repository = "example-org/example-app"
@@ -46,7 +46,7 @@ Requirements: Terraform 1.10 or newer, AWS provider 6.0 or newer.
    }
 
    module "secondary_readonly" {
-     source    = "github.com/OWNER/terraform-aws-github-oidc-deploy//modules/readonly-role?ref=COMMIT_SHA"
+     source    = "github.com/j-guillot/terraform-aws-github-oidc-deploy//modules/readonly-role?ref=COMMIT_SHA"
      providers = { aws = aws.secondary }
 
      role_name         = "example-app-deploy-readonly"
