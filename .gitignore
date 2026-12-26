@@ -1,0 +1,16 @@
+# Terraform working directories and local state
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+crash.log
+crash.*.log
+
+# This repo ships modules and an example, not a deployed root config, so
+# dependency lock files are not committed. Commit yours in your own root.
+.terraform.lock.hcl
+
+# Local variable files can hold account details
+*.auto.tfvars
+terraform.tfvars

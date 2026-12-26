@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.15.3"
+          terraform_wrapper: false
+
+      - name: Format check
+        run: terraform fmt -check -recursive
+
+      # No backend and no credentials anywhere in this job. validate only
+      # needs the provider schema, and the tests use a mock provider.
+      - name: Validate modules and example
+        run: |
+          set -euo pipefail
+          for dir in modules/deploy-role modules/readonly-role examples/two-account; do
+            echo "::group::$dir"
+            terraform -chdir="$dir" init -input=false -backend=false
+            terraform -chdir="$dir" validate
+            echo "::endgroup::"
+          done
+
+      - name: Test
+        run: |
+          set -euo pipefail
+          terraform init -input=false -backend=false
+          terraform test

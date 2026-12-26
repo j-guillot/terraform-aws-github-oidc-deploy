@@ -1,0 +1,147 @@
+# Example deploy workflow for a stack that spans two AWS accounts.
+# Copy to .github/workflows/deploy.yml in your application repository and
+# replace the placeholders: account IDs, role names, region, profile names,
+# bucket and the working directory.
+#
+#   111111111111  primary account, deploy role    (modules/deploy-role)
+#   222222222222  secondary account, read-only    (modules/readonly-role)
+
+name: Deploy
+
+# Manual trigger only. The approval gate is a person choosing to click
+# "Run workflow" on the commit they want to ship. Both roles trust
+# refs/heads/main only, so a dispatch from any other branch is refused by AWS
+# at the first credentials step.
+on:
+  workflow_dispatch: {}
+
+permissions:
+  id-token: write # required to request the OIDC token
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # One deploy at a time. Do not cancel a run in progress: an interrupted
+    # terraform apply can leave the state lock behind.
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.15.3"
+
+      # configure-aws-credentials exports the assumed session as ambient
+      # AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN for
+      # every later step. The next call to the action overwrites them, so
+      # copy each session into a named profile immediately after it is made.
+      - name: Assume the deploy role (primary account)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::111111111111:role/example-app-deploy
+          aws-region: us-east-1
+
+      - name: Save the primary session as the "primary" profile
+        run: |
+          mkdir -p ~/.aws
+          cat >> ~/.aws/credentials <<EOF
+          [primary]
+          aws_access_key_id = $AWS_ACCESS_KEY_ID
+          aws_secret_access_key = $AWS_SECRET_ACCESS_KEY
+          aws_session_token = $AWS_SESSION_TOKEN
+          EOF
+          cat >> ~/.aws/config <<EOF
+          [profile primary]
+          region = us-east-1
+          EOF
+
+      # Terraform refreshes the secondary account's resources on every plan
+      # and apply, even when nothing there changes. It needs some credential
+      # for that account or the run fails before it ships anything. This one
+      # is read-only on purpose: changes to the secondary account stay a
+      # manual apply.
+      - name: Assume the read-only role (secondary account)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::222222222222:role/example-app-deploy-readonly
+          aws-region: us-east-1
+
+      - name: Save the secondary session as the "secondary" profile
+        run: |
+          cat >> ~/.aws/credentials <<EOF
+          [secondary]
+          aws_access_key_id = $AWS_ACCESS_KEY_ID
+          aws_secret_access_key = $AWS_SECRET_ACCESS_KEY
+          aws_session_token = $AWS_SESSION_TOKEN
+          EOF
+          cat >> ~/.aws/config <<EOF
+          [profile secondary]
+          region = us-east-1
+          EOF
+
+      # Do not skip this step. The AWS CLI and SDK credential chain checks
+      # the AWS_ACCESS_KEY_ID family of environment variables BEFORE it looks
+      # at AWS_PROFILE. Left in place, the session configured last (the
+      # read-only secondary account) silently wins over every later
+      # `AWS_PROFILE=primary`, whichever profile name is requested. Blank the
+      # variables now that every session is saved, so AWS_PROFILE actually
+      # decides who is calling.
+      - name: Clear the ambient AWS credential env vars
+        run: |
+          echo "AWS_ACCESS_KEY_ID=" >> "$GITHUB_ENV"
+          echo "AWS_SECRET_ACCESS_KEY=" >> "$GITHUB_ENV"
+          echo "AWS_SESSION_TOKEN=" >> "$GITHUB_ENV"
+
+      # Cheap proof that the step above worked. Each call must print the
+      # account that matches its profile. It selects the profile through
+      # AWS_PROFILE on purpose, the same way the later steps do. (The CLI's
+      # --profile flag outranks the env vars and would pass either way.)
+      - name: Check each profile resolves to its own account
+        run: |
+          set -euo pipefail
+          test "$(AWS_PROFILE=primary aws sts get-caller-identity --query Account --output text)" = "111111111111"
+          test "$(AWS_PROFILE=secondary aws sts get-caller-identity --query Account --output text)" = "222222222222"
+
+      # Replace with your build. The artifact prefix must match the
+      # artifact_bucket_arn / artifact_prefix given to the deploy role.
+      - name: Build and upload artifacts
+        env:
+          AWS_PROFILE: primary
+        run: |
+          set -euo pipefail
+          make build
+          aws s3 cp dist/lambda.zip "s3://example-app-artifacts/lambda/${GITHUB_SHA}/lambda.zip"
+
+      # The Terraform configuration is expected to declare:
+      #   provider "aws" { profile = "primary" ... }
+      #   provider "aws" { alias = "secondary", profile = "secondary" ... }
+      # and an S3 backend with use_lockfile = true. AWS_PROFILE below covers
+      # the backend and the default provider.
+      - name: Terraform init
+        working-directory: infra
+        env:
+          AWS_PROFILE: primary
+        run: terraform init -input=false
+
+      # Plan to a file, then apply exactly that file.
+      #
+      # Every TF_VAR the configuration needs must be passed here and must
+      # match what is live. A variable that is missing or stale plans a
+      # configuration change on whatever function reads it. The deploy role
+      # refuses that change for any function outside its enumerated list,
+      # which fails the run instead of overwriting the live value.
+      - name: Terraform plan
+        working-directory: infra
+        env:
+          AWS_PROFILE: primary
+          TF_VAR_artifact_version: ${{ github.sha }}
+        run: terraform plan -input=false -out=tfplan
+
+      - name: Terraform apply
+        working-directory: infra
+        env:
+          AWS_PROFILE: primary
+        run: terraform apply -input=false tfplan
